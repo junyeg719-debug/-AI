@@ -173,6 +173,7 @@ main{background:var(--cbg);min-height:60vh;padding-bottom:120px;transition:backg
 .code{letter-spacing:.1em;color:var(--ink)}
 .have summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--muted);padding:4px 0}
 .have{display:grid;gap:6px}
+.shrow select{font:inherit;font-size:15px;border:1.5px solid var(--line);border-radius:8px;padding:8px 6px;background:var(--bg);color:var(--ink);max-width:100%}
 .shrow input[id^="codeIn"]{letter-spacing:.12em;text-transform:uppercase}
 .later{border:0;background:none;color:var(--muted);font-size:13px;font-weight:700;padding:6px}
 
@@ -312,7 +313,9 @@ const LS='love-action-list-v1';
 try{ const s=JSON.parse(localStorage.getItem(LS)||'null'); if(s&&s.c) store={c:s.c||{},f:s.f||{}}; const t=localStorage.getItem(LS+':tab'); if(t&&DIV[t]) state.tab=t; const m=localStorage.getItem(LS+':mode'); if(m==='talk') state.mode='talk'; const tk=localStorage.getItem(LS+':talk'); if(tk) state.talkKey=tk; }catch(e){}
 let syncState='local';
 // 講師がスプレッドシートの「進捗を見る」から開いたとき（?c=コード&v=1）：閲覧専用。この端末の記録には触れない
-const VIEW=(()=>{ try{ const u=new URL(location.href); const c=(u.searchParams.get('c')||'').toUpperCase().replace(/[^A-Z0-9]/g,''); return u.searchParams.get('v')==='1'&&c?{code:c,name:'',loaded:false,at:null,error:''}:null; }catch(e){ return null; } })();
+// 以前の「閲覧専用リンク」（?c=コード&v=1）は、講師のパスワードが必要な講師用ページへ移す
+(()=>{ try{ const u=new URL(location.href); const c=(u.searchParams.get('c')||'').toUpperCase().replace(/[^A-Z0-9]/g,''); if(u.searchParams.get('v')==='1'&&c) location.replace('teacher.html?c='+encodeURIComponent(c)); }catch(e){} })();
+const VIEW=null;
 if(VIEW){ store={c:{},f:{}}; }
 // 初回公開版（行番号のID）で付けたチェックを、新しいIDに引き継ぐ
 (function migrate(){
@@ -372,18 +375,18 @@ async function registerCode(code,msgEl){
     if(share&&share.code!==code){ const keep={}; for(const k of Object.keys(store.c)) if(k.startsWith('c')) keep[k]=1; store.c=keep; }
     for(const id of (j.checked||[])) store.c[id]=1;
     try{ localStorage.setItem(LS, JSON.stringify(store)); }catch(e){}
-    share={code,name:j.name||'',since:Date.now()}; saveShare(); shareError='';
+    share={code,name:j.name||'',teacher:j.teacher||'',since:Date.now()}; saveShare(); shareError='';
     dirty=true; await syncNow(); keepCodeInUrl();
     render(); return true;
   }catch(e){ say(e.message); shareError=e.message; renderShareBox(); return false; }
 }
-async function createLink(name,msgEl){
+async function createLink(name,teacher,msgEl){
   name=String(name||'').trim();
   if(!name){ msgEl.textContent='名前を入れてください'; return; }
-  msgEl.textContent='作成中…';
+  msgEl.textContent='登録中…';
   try{
-    const j=await api({action:'create',name});
-    share={code:j.code,name:j.name||name,since:Date.now(),justCreated:true}; saveShare(); shareError='';
+    const j=await api({action:'create',name,teacher:teacher||''});
+    share={code:j.code,name:j.name||name,teacher:j.teacher||'',since:Date.now(),justCreated:true}; saveShare(); shareError='';
     dirty=true; await syncNow(); keepCodeInUrl(); state.sumOpen=true; render();
   }catch(e){ msgEl.textContent=e.message; }
 }
@@ -401,6 +404,7 @@ async function pull(){
       const changed=JSON.stringify(Object.keys(next).sort())!==JSON.stringify(Object.keys(store.c).sort());
       store.c=next; try{ localStorage.setItem(LS, JSON.stringify(store)); }catch(e){}
       if(j.name&&j.name!==share.name){ share.name=j.name; saveShare(); }
+      if(typeof j.teacher==='string'&&j.teacher!==share.teacher){ share.teacher=j.teacher; saveShare(); }
       share.lastPulled=Date.now(); saveShare(); shareError='';
       if(changed) render(); else renderSummary();
     }
@@ -418,27 +422,38 @@ function keepCodeInUrl(){
   const ios=/iphone|ipad|ipod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
   const m=document.querySelector('link[rel="manifest"]'); if(ios&&share&&m) m.remove();
 }
+// 担当講師の候補（名前だけ）を Apps Script から取る
+let teacherList=null, teacherLoading=false;
+async function loadTeachers(){
+  if(teacherList||teacherLoading||!API_URL) return;
+  teacherLoading=true;
+  try{ const j=await api({action:'teachers'}); teacherList=j.teachers||[]; }catch(e){ teacherList=[]; }
+  teacherLoading=false; renderShareBox(); renderSummary();
+}
 function shareHtml(compact){
   if(!API_URL||VIEW) return '';
   const id=compact?'2':'1';
   if(share){
     const t=share.lastSent?new Date(share.lastSent).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'まだ';
     const link=shareLink();
-    const line='https://line.me/R/share?text='+encodeURIComponent(`${share.name?share.name+'の':''}アクションリストです。このリンクを開くと同じ内容を見られます。\n${link}`);
-    return `<div class="share on"><div class="shtop"><div><strong>共有中</strong>${share.name?`（${esc(share.name)}）`:''}<br><span class="sm">最終保存：${t}${syncing||dirty?'（送信待ち）':''}${shareError?`<br><span class="warn">${esc(shareError)}</span>`:''}</span></div><button class="later" id="shareStop">共有をやめる</button></div>
-      <p class="sm">${share.justCreated?'<b>共有リンクができました。</b>':''}このリンクを講師に送ると、講師も同じアクションリストを見られます。どちらでチェックしても同じ内容になります。</p>
-      <div class="linkbox"><input readonly value="${esc(link)}" id="shareUrl${id}" aria-label="共有リンク"><button class="reset" data-copy="shareUrl${id}">コピー</button></div>
-      <div class="shrow"><a class="reset linebtn" href="${esc(line)}" target="_blank" rel="noopener noreferrer">LINEで送る</a><span class="sm">コード：<b class="code">${esc(share.code)}</b></span></div>
-      <div class="sm" data-copied="shareUrl${id}" role="status"></div></div>`;
+    return `<div class="share on"><div class="shtop"><div><strong>講師と共有中</strong>${share.name?`（${esc(share.name)}）`:''}<br><span class="sm">${share.teacher?`担当：${esc(share.teacher)} ／ `:''}最終保存：${t}${syncing||dirty?'（送信待ち）':''}${shareError?`<br><span class="warn">${esc(shareError)}</span>`:''}</span></div><button class="later" id="shareStop">この端末で共有をやめる</button></div>
+      <p class="sm">${share.justCreated?'<b>登録しました。</b>':''}チェックすると自動で保存され、担当講師が進捗を確認できます。</p>
+      <details class="have"><summary>機種変更・別のスマホで続きから使う</summary>
+        <p class="sm">新しいスマホで下のリンクを開くか、「コードを入力」に次のコードを入れてください。<b>コードは自分だけのものです。他の人には教えないでください。</b></p>
+        <div class="shrow"><span class="sm">あなたのコード：<b class="code">${esc(share.code)}</b></span></div>
+        <div class="linkbox"><input readonly value="${esc(link)}" id="shareUrl${id}" aria-label="自分用リンク"><button class="reset" data-copy="shareUrl${id}">コピー</button></div>
+        <div class="sm" data-copied="shareUrl${id}" role="status"></div></details></div>`;
   }
-  return `<div class="share"><strong>講師と共有する</strong>
-    <p class="sm">共有リンクを作って講師に送ると、受講生と講師が同じアクションリストを見られます。</p>
-    <div class="shrow"><input id="nameIn${id}" placeholder="あなたの名前（例：山田太郎）" autocomplete="name" aria-label="名前"><button class="reset" data-create="nameIn${id}">共有リンクを作る</button></div>
+  loadTeachers();
+  const opts=(teacherList||[]).map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  const select=teacherList&&teacherList.length?`<select id="teacherIn${id}" aria-label="担当講師"><option value="">担当講師を選ぶ</option>${opts}</select>`:'';
+  return `<div class="share"><strong>講師に進捗を見てもらう</strong>
+    <p class="sm">名前を登録すると、チェックした内容が自動で保存され、担当講師があなたの進捗を確認できます。</p>
+    <div class="shrow"><input id="nameIn${id}" placeholder="あなたの名前（例：山田太郎）" autocomplete="name" aria-label="名前">${select}<button class="reset" data-create="nameIn${id}">登録する</button></div>
     <div class="sm warn" data-msg="nameIn${id}" role="status"></div>
-    <details class="have"><summary>共有リンク・コードを受け取った方はこちら</summary>
-      <div class="shrow"><input id="codeIn${id}" placeholder="コード（例：AB12CD34）" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="コード"><button class="reset" data-reg="codeIn${id}">開く</button></div>
-      <div class="sm warn" data-msg="codeIn${id}" role="status"></div>
-      <p class="sm">リンクを受け取った場合は、そのリンクを開くだけで大丈夫です。</p></details>
+    <details class="have"><summary>前に登録したことがある方（コードを入力）</summary>
+      <div class="shrow"><input id="codeIn${id}" placeholder="コード（例：AB12CD34）" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="コード"><button class="reset" data-reg="codeIn${id}">続きから使う</button></div>
+      <div class="sm warn" data-msg="codeIn${id}" role="status"></div></details>
     ${compact?'':'<button class="later" id="shareLater">あとで</button>'}</div>`;
 }
 async function viewLoad(){
@@ -455,6 +470,9 @@ function viewBanner(){
   const t=VIEW.at?new Date(VIEW.at).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}):'';
   return `<div class="share viewing"><div class="shtop"><div><strong>👀 ${VIEW.name?esc(VIEW.name)+'さんの':''}進捗（閲覧専用）</strong><br><span class="sm">${VIEW.error?`<span class="warn">${esc(VIEW.error)}</span>`:VIEW.loaded?`${t} 時点の内容です。チェックは受講生のアプリで付けます。`:'読み込み中…'}</span></div><button class="reset" id="viewReload">最新にする</button></div></div>`;
 }
+// 「共有をやめる」は2回押して確定（間違えて押してもすぐには消えない）
+let stopArmed=0;
+function confirmStop(){ if(Date.now()-stopArmed<4000){ stopArmed=0; return true; } stopArmed=Date.now(); flash('この端末での共有をやめます。もう一度押すと確定します（講師のデータは残ります）'); return false; }
 function renderShareBox(){
   const box=document.getElementById('sharebox'); if(!box) return;
   if(VIEW){ box.hidden=state.mode!=='action'; box.innerHTML=viewBanner(); return; }
@@ -465,11 +483,11 @@ function flash(msg){ let el=document.getElementById('toast'); if(!el){ el=docume
 document.addEventListener('click',e=>{
   if(e.target.closest('#viewReload')){ viewLoad(); return; }
   const r=e.target.closest('[data-reg]'); if(r){ const id=r.dataset.reg; registerCode(document.getElementById(id).value, document.querySelector(`[data-msg="${id}"]`)); return; }
-  const cr=e.target.closest('[data-create]'); if(cr){ const id=cr.dataset.create; createLink(document.getElementById(id).value, document.querySelector(`[data-msg="${id}"]`)); return; }
+  const cr=e.target.closest('[data-create]'); if(cr){ const id=cr.dataset.create; const ts=document.getElementById(id.replace('nameIn','teacherIn')); createLink(document.getElementById(id).value, ts?ts.value:'', document.querySelector(`[data-msg="${id}"]`)); return; }
   const cp=e.target.closest('[data-copy]'); if(cp){ const el=document.getElementById(cp.dataset.copy); const msg=document.querySelector(`[data-copied="${cp.dataset.copy}"]`);
     navigator.clipboard.writeText(el.value).then(()=>{ msg.textContent='コピーしました。LINEなどに貼り付けて送ってください。'; },()=>{ el.select(); msg.textContent='選択された文字をコピーしてください。'; }); return; }
   if(e.target.closest('#shareLater')){ shareDismissed=true; try{ localStorage.setItem(SHARE+':later','1'); }catch(_){} renderShareBox(); return; }
-  if(e.target.closest('#shareStop')){ share=null; saveShare(); try{ localStorage.removeItem(SHARE+':dirty'); }catch(_){} dirty=false; keepCodeInUrl(); renderSummary(); renderShareBox(); return; }
+  if(e.target.closest('#shareStop')){ if(!confirmStop()) return; share=null; saveShare(); try{ localStorage.removeItem(SHARE+':dirty'); }catch(_){} dirty=false; keepCodeInUrl(); renderSummary(); renderShareBox(); return; }
 });
 document.addEventListener('keydown',e=>{ if(e.key!=='Enter'||e.isComposing||!e.target.matches) return;
   if(e.target.matches('[id^="codeIn"]')){ e.preventDefault(); document.querySelector(`[data-reg="${e.target.id}"]`).click(); }

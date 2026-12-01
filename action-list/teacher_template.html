@@ -35,7 +35,9 @@ button{cursor:pointer}
 header{position:sticky;top:env(safe-area-inset-top,0px);z-index:10;background:var(--navy);color:#fff}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:11;background:var(--navy)}
 header .wrap{display:flex;align-items:center;gap:10px;min-height:56px}
-header h1{margin:0;font-size:17px;flex:1}
+header h1{margin:0;font-size:17px;flex:1;min-width:0}
+header h1 small{display:block;font-size:11.5px;font-weight:500;opacity:.8}
+.warnbar{background:var(--warn-bg);color:var(--warn);font-size:13px;font-weight:700;padding:10px 12px;border-radius:10px;margin-top:12px;line-height:1.6}
 header button{border:1.5px solid rgba(255,255,255,.6);background:transparent;color:#fff;border-radius:99px;padding:4px 12px;font-size:13px;font-weight:700}
 .btn{border:1.5px solid var(--navy);background:var(--surface);color:var(--navy);border-radius:99px;padding:6px 14px;font-weight:700;font-size:14px}
 :root[data-theme="dark"] .btn{color:var(--ink);border-color:var(--muted)}
@@ -81,17 +83,18 @@ header button{border:1.5px solid rgba(255,255,255,.6);background:transparent;col
 </style>
 </head>
 <body>
-<header><div class="wrap"><h1>受講生の進捗</h1><button id="reload" hidden>更新</button><button id="logout" hidden>ログアウト</button></div></header>
+<header><div class="wrap"><h1>受講生の進捗<small id="me"></small></h1><button id="reload" hidden>更新</button><button id="logout" hidden>ログアウト</button></div></header>
 
 <main class="wrap">
   <section class="login" id="login">
     <strong>講師用パスワードを入力してください</strong>
-    <p class="hint">スプレッドシートのメニュー「アクションリスト」→「講師用パスワードを表示」で確認できます。</p>
+    <p class="hint">パスワードは管理者から受け取ってください（スプレッドシートの「講師」シートで発行されます）。<br>この端末に保存されるので、次からは入力不要です。共用の端末では使い終わったら「ログアウト」してください。</p>
     <input id="key" type="password" autocomplete="current-password" aria-label="講師用パスワード">
     <button class="btn primary" id="go">表示する</button>
     <div class="err" id="err" role="status"></div>
   </section>
 
+  <div class="warnbar" id="verWarn" hidden></div>
   <section id="app" hidden>
     <div class="ctl">
       <input id="q" type="search" placeholder="名前・コードで探す" aria-label="名前・コードで探す">
@@ -120,12 +123,15 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const KEY='love-action-teacher-key';
 let key=''; try{ key=localStorage.getItem(KEY)||''; }catch(e){}
-let rows=[], view={q:'',teacher:'',sort:'stale'};
+let rows=[], me=null, view={q:'',teacher:'',sort:'stale'};
+const NEED_VERSION=3;
+const wantCode=(()=>{ try{ return (new URL(location.href).searchParams.get('c')||'').toUpperCase().replace(/[^A-Z0-9]/g,''); }catch(e){ return ''; } })();
+function checkVersion(j){ const ok=j&&Number(j.version)>=NEED_VERSION; $('#verWarn').hidden=ok; if(!ok) $('#verWarn').textContent='Apps Script が古いバージョンのままです。スプレッドシートの Apps Script に最新のコードを貼り替え、「デプロイを管理」→ 鉛筆 →「新バージョン」でデプロイし直してください。'; return ok; }
 
 async function api(body){
   const r=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body),redirect:'follow'});
   let j; try{ j=await r.json(); }catch(e){ throw new Error('通信に失敗しました'); }
-  if(!j.ok) throw new Error(j.error||'エラーが発生しました'); return j;
+  if(!j.ok){ checkVersion(j); const e=new Error(j.error||'エラーが発生しました'); e.data=j; throw e; } return j;
 }
 // 進捗はチェック済みIDから、このページのデータで計算し直す（シートの項目が増えても数がずれない）
 function stats(checked){
@@ -144,14 +150,20 @@ async function load(){
   $('#err').textContent='読み込み中…';
   try{
     const j=await api({action:'list',key});
+    checkVersion(j);
+    me=j.me||null; $('#me').textContent=me?`${me.name}（${me.scope==='全員'?'全員を表示':'担当の受講生のみ'}）`:'';
     rows=(j.students||[]).map(s=>({...s, st:stats(s.checked)}));
     try{ localStorage.setItem(KEY,key); }catch(e){}
     $('#login').hidden=true; $('#app').hidden=false; $('#reload').hidden=false; $('#logout').hidden=false; $('#err').textContent='';
     const ts=[...new Set(rows.map(r=>r.teacher).filter(Boolean))].sort();
     $('#teacher').innerHTML='<option value="">担当：全員</option>'+ts.map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join('');
-    $('#teacher').value=ts.includes(view.teacher)?view.teacher:''; if(!ts.length) $('#teacher').hidden=true;
+    $('#teacher').value=ts.includes(view.teacher)?view.teacher:''; $('#teacher').hidden=!ts.length||!(me&&me.scope==='全員');
     renderList();
-  }catch(e){ $('#login').hidden=false; $('#app').hidden=true; $('#err').textContent=e.message; }
+    if(wantCode && !openedOnce){ openedOnce=true; if(rows.some(r=>r.code===wantCode)) openDetail(wantCode); else $('#err').textContent=''; if(!rows.some(r=>r.code===wantCode)) alertBar('この受講生は表示できません（担当外か、名簿にいません）'); }
+  }catch(e){
+    if(e.data&&e.data.auth===false){ key=''; try{ localStorage.removeItem(KEY); }catch(_){} }
+    $('#login').hidden=false; $('#app').hidden=true; $('#reload').hidden=true; $('#logout').hidden=true; $('#err').textContent=e.message;
+  }
 }
 function renderList(){
   const q=view.q.normalize('NFKC').toLowerCase();
@@ -165,8 +177,10 @@ function renderList(){
     <div class="top"><span class="nm">${esc(r.name||'（名前なし）')}</span><span class="tc">${esc(r.code)}${r.teacher?' ・ 担当 '+esc(r.teacher):''}${r.status?' ・ '+esc(r.status):''}</span><span class="pct">${r.st.total.p}%</span></div>
     <div>${whenLabel(r.updatedAt)}</div>
     <div class="bars">${Object.keys(DIV).map(k=>`<div class="bar"><span>${DIV[k].label}</span><div class="tr"><div class="fl" style="width:${r.st[k].p}%;background:var(${DIV[k].c})"></div></div><span>${r.st[k].d}/${r.st[k].n}</span></div>`).join('')}</div>
-  </button>`).join(''):'<div class="empty">該当する受講生はいません。<br>スプレッドシートの「受講生」シートに名前を入れ、メニューからコードを発行してください。</div>';
+  </button>`).join(''):`<div class="empty">該当する受講生はいません。<br>${me&&me.scope!=='全員'?'担当の受講生がまだいません。受講生がアプリで登録するときにあなたの名前を選ぶか、スプレッドシートの「受講生」シートの「担当講師」にあなたの名前を入れると表示されます。':'受講生がアプリで名前を登録すると、ここに表示されます。'}</div>`;
 }
+let openedOnce=false;
+function alertBar(msg){ const b=$('#verWarn'); b.hidden=false; b.textContent=msg; }
 function openDetail(code){
   const r=rows.find(x=>x.code===code); if(!r) return;
   const set=new Set(r.checked||[]);
@@ -179,7 +193,7 @@ function openDetail(code){
     }
     html+='</section>';
   }
-  $('#detail').innerHTML=`<header><div class="wrap"><button id="back" aria-label="戻る">← 戻る</button><h1>${esc(r.name||r.code)}　${r.st.total.p}%</h1></div></header><div class="wrap dbody"><div>${whenLabel(r.updatedAt)}</div>${html}</div>`;
+  $('#detail').innerHTML=`<header><div class="wrap"><button id="back" aria-label="戻る">← 一覧</button><h1>${esc(r.name||r.code)}　${r.st.total.p}%<small>${r.teacher?'担当 '+esc(r.teacher):'担当未設定'}</small></h1></div></header><div class="wrap dbody"><div>${whenLabel(r.updatedAt)}</div>${html}</div>`;
   $('#detail').hidden=false; $('#detail').scrollTop=0; document.body.style.overflow='hidden';
 }
 $('#go').addEventListener('click',()=>{ key=$('#key').value.trim(); if(key) load(); });
